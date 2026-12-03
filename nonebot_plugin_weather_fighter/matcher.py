@@ -32,6 +32,7 @@ _RETRYABLE_SEND_ERRORS: tuple[type[BaseException], ...] = (
 )
 
 _legacy_commands = get_plugin_config(Config).weather_fighter_legacy_commands
+COMMAND_TRIGGERS: dict[str, tuple[str, ...]] = {}
 
 _BOUND_ALIASES = {
     "帮助": "help",
@@ -86,9 +87,9 @@ class _Reply:
 
 
 def _command(name: str, legacy: set[str], *aliases: str) -> type[Matcher]:
-    command_aliases: set[str | tuple[str, ...]] = set(aliases)
-    if _legacy_commands:
-        command_aliases.update(legacy)
+    triggers = (*aliases, *sorted(legacy)) if _legacy_commands else aliases
+    COMMAND_TRIGGERS[name] = tuple(dict.fromkeys((name, *triggers)))
+    command_aliases: set[str | tuple[str, ...]] = set(triggers)
     return on_command(
         name,
         aliases=command_aliases,

@@ -20,3 +20,13 @@ def test_commands_registered() -> None:
     assert matcher.order_cmd is not None
     assert matcher.cancel_cmd is not None
     assert matcher.leverage_cmd is not None
+
+
+def test_menu_triggers_match_registered_commands() -> None:
+    from nonebot_plugin_weather_fighter import matcher
+
+    menus = plugin.__plugin_meta__.extra["menu_data"]
+    actual = {row["func"].split()[0]: tuple(item["value"] for item in row["pmn_triggers"]) for row in menus}
+    assert actual == matcher.COMMAND_TRIGGERS
+    assert "天气战士帮助" in actual["天气战士"]
+    assert ("帮助" in actual["天气战士"]) == matcher._legacy_commands

@@ -37,7 +37,7 @@ __plugin_meta__ = PluginMetadata(
         "version": consts.PLUGIN_VERSION,
         "qweb": {"catalog_provider": True, "key": "weather-fighter", "slug": "weather-fighter",
                  "audience": "群聊、私聊与网页玩家", "icon": "cloud-sun"},
-        "pmn": {"inherit_func_template": True, "sort_order": 180, "menu_group": {
+        "pmn": {"inherit_func_template": True, "sort_order": 182, "menu_group": {
             "key": "games", "name": "互动与游戏", "sort_order": 70,
             "description": "农场、修仙、面包店、抽取和群内互动玩法。",
         }},
@@ -46,12 +46,14 @@ __plugin_meta__ = PluginMetadata(
                 "func": command,
                 "trigger_method": "消息触发",
                 "trigger_condition": "群聊、私聊均可使用；七七官机需关联 QQ",
-                "pmn_triggers": [{"type": "command", "value": command.split()[0]}],
+                "pmn_triggers": [{"type": "command", "value": trigger}
+                                 for trigger in matcher.COMMAND_TRIGGERS[command.split()[0]]],
                 "qweb": {"key": key, "slug": "weather-fighter-" + key},
                 "brief_des": description,
                 "detail_des": description,
             }
             for key, command, description in (
+                ("help", "天气战士", "打开天气战士玩法菜单，附省份名可查看代表城市和站点"),
                 ("market", "天气战士行情 河北", "查看省级气温 K 线、实况与模拟余额"),
                 ("buy", "天气战士买入 河北 1000", "按气温做多"),
                 ("sell", "天气战士卖出 河北 1000", "按气温做空"),
