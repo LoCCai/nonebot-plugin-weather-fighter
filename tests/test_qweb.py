@@ -85,3 +85,85 @@ async def test_qweb_auth_csrf_and_account_scope(
             assert "做多" not in exported.text
     finally:
         await store.close()
+
+
+async def test_group_scope_checks_user_and_action_before_accessing_shared_game(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sys import modules
+
+    engine, store, _ = await make_engine(tmp_path, {"value": at(27, 10, 0)})
+    monkeypatch.setattr(qweb, "get_engine", lambda: engine)
+    checked: list[str] = []
+
+    async def groups(account: SimpleNamespace) -> list[dict[str, str]]:
+        return [{"id": "789", "name": "天气群"}] if account.qq == 10001 else []
+
+    async def context(account: SimpleNamespace, group: int, command: str):
+        if account.qq != 10001 or group != 789:
+            raise HTTPException(403, "未取得当前成员资格")
+        checked.append(command)
+        plugin = (
+            "another_plugin"
+            if command.startswith("/天气战士卖出 ")
+            else "nonebot_plugin_weather_fighter"
+        )
+        return None, None, {"plugin": plugin}
+
+    monkeypatch.setitem(
+        modules,
+        "src.qi_web.services.chat_actions",
+        SimpleNamespace(account_groups=groups, group_context=context),
+    )
+    app = FastAPI()
+    host = SimpleNamespace(require_membership=member, admin_account=admin, csrf_protected=csrf)
+    assert qweb.mount_webui(app, host)
+    prefix = qweb.PREFIXES[1] + "/api/"
+    headers = {"X-Test-Account": "10001", "X-CSRF-Token": "test-token"}
+    opening = {"action": "open", "side": "long", "province": "河北", "amount": "20%"}
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test", headers=headers
+        ) as client:
+            assert (await client.get(prefix + "groups")).json()["groups"] == [
+                {"id": "789", "name": "天气群"}
+            ]
+            assert (
+                await client.post(prefix + "trade?group_id=789", json=opening)
+            ).status_code == 200
+            assert (
+                await client.post(prefix + "trade?group_id=789", json={**opening, "side": "short"})
+            ).status_code == 403
+            assert (
+                await client.post(prefix + "trade?group_id=987", json=opening)
+            ).status_code == 403
+            assert (
+                await client.get(
+                    prefix + "trades.csv?group_id=789",
+                    headers={"X-Test-Account": "10002", "X-QQ": "10001"},
+                )
+            ).status_code == 403
+            denied = await client.get(
+                prefix + "workbench?province=河北&group_id=789", headers={"X-Test-Account": "10002"}
+            )
+            assert denied.status_code == 403
+            assert (await client.get(prefix + "trades.csv?group_id=invalid")).status_code == 422
+            ledger = await client.get(prefix + "workbench?province=河北&group_id=789")
+            assert ledger.json()["account"]["positions"][0]["stake"] == 2000
+            assert "河北省" in (await client.get(prefix + "trades.csv?group_id=789")).text
+            assert "河北省" not in (await client.get(prefix + "trades.csv")).text
+            assert len(await engine.recent_trades("10001", "789", 10)) == 1
+            assert not await engine.recent_trades("10002", "789", 10)
+            closed = await client.post(
+                prefix + "trade?group_id=789", json={"action": "close", "province": "河北"}
+            )
+            assert closed.status_code == 200
+        assert checked == [
+            "/天气战士买入 河北 20%",
+            "/天气战士卖出 河北 20%",
+            "/天气战士行情 河北省",
+            "/天气战士行情",
+            "/天气战士平仓 河北",
+        ]
+    finally:
+        await store.close()

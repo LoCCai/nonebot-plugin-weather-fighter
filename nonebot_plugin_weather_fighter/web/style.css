@@ -137,3 +137,36 @@ tbody tr:hover { background: #172534; }
   .totals div { padding: 8px; }
   .totals dd { font-size: 17px; }
 }
+
+.page-title h1 span { display:inline-grid; place-items:center; width:1.45em; height:1.45em; border-radius:32%; color:var(--accent); background:color-mix(in srgb, var(--accent) 12%, transparent); }
+.site-header { background:var(--panel); }
+.market-controls { flex-wrap:wrap; justify-content:start; gap:8px; }
+.market-controls .field select { min-width:0; width:clamp(7rem,17vw,13rem); }
+.ticket { border-top:3px solid var(--accent); }
+.ticket-switch { margin:0; padding:0; min-width:0; border:0; }
+.ticket-switch legend { margin-bottom:5px; padding:0; color:var(--muted); font-size:13px; }
+.choices { display:flex; gap:4px; padding:3px; border:1px solid var(--line); border-radius:10px; background:var(--input); }
+.choices label { position:relative; flex:1; text-align:center; }
+.choices input { position:absolute; top:0; left:0; width:100%; height:100%; opacity:0; cursor:pointer; margin:0; }
+.choices span { display:grid; place-items:center; min-height:41px; padding:4px; border-radius:7px; font-size:14px; }
+.choices input:checked + span,.amount-presets [aria-pressed=true],.recent-provinces [aria-pressed=true] { color:var(--accent); background:color-mix(in srgb, var(--accent) 16%, var(--panel)); font-weight:700; }
+.directions input[value=long]:checked + span { color:var(--gain); background:color-mix(in srgb, var(--gain) 14%, var(--panel)); }
+.directions input[value=short]:checked + span { color:var(--loss); background:color-mix(in srgb, var(--loss) 14%, var(--panel)); }
+.choices input:focus-visible + span { outline:2px solid var(--accent); }
+.amount-presets,.recent-provinces { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.amount-presets button { flex:1; min-height:39px; padding:3px 8px; }
+.recent-provinces button { min-height:36px; padding:3px 11px; font-size:13px; }
+@media(prefers-color-scheme:light) {
+  :root { color-scheme:light; --background:#f1f6f5; --panel:#fff; --input:#f6faf9; --line:#ccdcd7; --text:#17372f; --muted:#536c63; --accent:#126b52; --gain:#aa343e; --loss:#187247; --error:#a13026; }
+  .primary { color:#fff; }
+  .primary:hover:not(:disabled) { background:#115a48; }
+  tbody tr:hover { background:var(--input); }
+}
+@media(max-width:605px) {
+  .market-controls { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto; }
+  .market-controls .field select { width:100%; }
+}
+.weather-condition { display:inline-block; padding:1px 8px; border-radius:8px; margin-left:7px; background:var(--panel); font-size:13px; }
+.weather-card details { margin-top:8px; font-size:13px; }
+.weather-card summary { cursor:pointer; color:var(--accent); }
+.weather-card pre { white-space:pre-wrap; font:inherit; color:var(--text); }

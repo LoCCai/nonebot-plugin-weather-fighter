@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
+  <meta name="color-scheme" content="light dark">
   <title>天气战士 · 七七</title>
   <link rel="stylesheet" href="./assets/style.css">
   <script defer src="./assets/echarts.min.js"></script>
@@ -18,17 +18,18 @@
         <a href="#trade-panel">下单</a>
         <a href="#portfolio">资产</a>
       </nav>
-      <a class="back-link" href="/qweb/app">返回 QWeb</a>
+      <a class="back-link" href="/qweb/app" target="_top">返回 QWeb</a>
     </div>
   </header>
 
   <main>
     <div class="page-title">
       <div>
-        <h1>气温模拟盘</h1>
+        <h1><span aria-hidden="true">☀</span> 气温模拟盘</h1>
         <p>以省级代表城市的气温成交，使用虚拟余额。</p>
       </div>
       <div class="market-controls">
+        <label class="field" for="scope"><span>模拟账户</span><select id="scope"><option value="">个人账户</option></select></label>
         <label class="field" for="province">
           <span>行情省份</span>
           <select id="province" disabled></select>
@@ -36,6 +37,7 @@
         <button type="button" id="refresh" disabled>刷新</button>
       </div>
     </div>
+    <div id="recent-provinces" class="recent-provinces" role="group" aria-label="最近查看的省份" hidden></div>
     <p id="status" class="notice" role="status">正在载入行情…</p>
 
     <div class="market-layout">
@@ -58,29 +60,31 @@
         </div>
       </section>
 
-      <section class="panel" id="trade-panel" aria-labelledby="trade-title">
+      <section class="panel ticket" id="trade-panel" aria-labelledby="trade-title">
         <div class="panel-heading">
           <div><h2 id="trade-title">模拟下单</h2><p id="ticket-place">随行情省份切换</p></div>
         </div>
         <form id="trade-form">
-          <label class="field" for="action">委托方式
-            <select id="action">
-              <option value="open">即时开仓</option>
-              <option value="place">到价开仓</option>
-              <option value="close">即时平仓</option>
-              <option value="place_close">到价平仓</option>
-            </select>
-          </label>
-          <label class="field" for="side" id="side-field">方向
-            <select id="side"><option value="long">做多 · 气温上涨</option><option value="short">做空 · 气温下跌</option></select>
-          </label>
+          <fieldset class="ticket-switch"><legend>委托方式</legend><div class="choices">
+            <label><input type="radio" name="timing" value="now" checked><span>即时成交</span></label>
+            <label><input type="radio" name="timing" value="at"><span>到价执行</span></label>
+          </div></fieldset>
+          <fieldset class="ticket-switch"><legend>操作</legend><div class="choices directions">
+            <label><input type="radio" name="direction" value="long" checked><span>买入做多</span></label>
+            <label><input type="radio" name="direction" value="short"><span>卖出做空</span></label>
+            <label><input type="radio" name="direction" value="close"><span>平仓</span></label>
+          </div></fieldset>
           <label class="field" for="amount" id="amount-field">虚拟投入
             <input id="amount" maxlength="40" placeholder="默认余额的 20%" autocomplete="off" aria-describedby="amount-hint">
             <small id="amount-hint"></small>
           </label>
+          <div class="amount-presets" id="amount-presets" role="group" aria-label="投入占可用余额比例">
+            <button type="button" data-amount="20%">20%</button><button type="button" data-amount="50%">50%</button><button type="button" data-amount="全">全部</button>
+          </div>
           <label class="field" for="price" id="price-field" hidden>触发温度（℃）
             <input id="price" type="number" step="any" placeholder="例如 -2.5">
           </label>
+          <small id="position-hint" hidden>当前省份没有持仓。</small>
           <button type="submit" class="primary" id="submit-trade" disabled>提交委托</button>
         </form>
         <form id="leverage-form" class="leverage-form">
@@ -106,9 +110,10 @@
 
     <section class="panel portfolio" id="portfolio" aria-labelledby="portfolio-title">
       <div class="panel-heading">
-        <div><h2 id="portfolio-title">个人模拟账户</h2><p>QWeb 与绑定 QQ 的 OneBot 私聊使用同一账户。</p></div>
-        <a class="button" href="./api/trades.csv" download>导出成交 CSV</a>
+        <div><h2 id="portfolio-title">模拟账户</h2><p id="account-caption">个人账户 · 与私聊共用</p></div>
+        <button id="export-trades" type="button" disabled>导出成交 CSV</button>
       </div>
+      <p id="export-result" class="notice" role="status" hidden></p>
       <dl class="totals">
         <div><dt>可用余额</dt><dd id="cash">—</dd></div>
         <div><dt>总资产</dt><dd id="equity">—</dd></div>

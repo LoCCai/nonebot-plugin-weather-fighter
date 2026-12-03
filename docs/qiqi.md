@@ -46,7 +46,7 @@ text, png = await run_bound_command("行情", "河北", user_id="123456", group_
 
 FastAPI 宿主提供 `src.qi_web.dependencies` 时，插件挂载 `/qweb/weather-fighter/` 与 `/qweb/api/v1/plugins/weather-fighter/`。内嵌地址为 `/qweb/weather-fighter/embed`。已绑定 QQ 的 QWeb 会员可以查看 K 线与未来一小时天气、对照两个省份、模拟开平仓、挂撤单、改倍数，以及查看和导出个人成交。网页写入使用宿主会话的 CSRF 校验。
 
-网页和绑定 QQ 的 OneBot v11 私聊共用个人模拟账户。OneBot 群账户按群保存。QQ 官机按机器人 App 和 OpenID 保存账户，群聊再按群 OpenID 隔离。
+网页默认打开与私聊共用的个人模拟账户。在「模拟账户」选择已加入的群，可查看和操作自己在该群的模拟盘，也可以导出该盘的成交。网页通过七七宿主逐次核验当前成员身份及对应群指令的权限。七七官机使用已核验的 QQ 与群号访问同一群盘。
 
 QWeb 聊天可发现 `nonebot_plugin_weather_fighter.qiqi_chat` 中的 `weather_fighter_forecast`。已加载的 MoEllmChats 也可注册该天气查询工具。
 

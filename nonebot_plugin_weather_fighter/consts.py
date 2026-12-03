@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 PLUGIN_NAME = "weather_fighter"
-PLUGIN_VERSION = "0.7.10"
+PLUGIN_VERSION = "0.7.11"
 
 CMD_WEATHER = "天气"
 CMD_LONG = "买入"
