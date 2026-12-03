@@ -34,9 +34,12 @@ _legacy_commands = get_plugin_config(Config).weather_fighter_legacy_commands
 
 
 def _command(name: str, legacy: set[str], *aliases: str) -> type[Matcher]:
+    command_aliases: set[str | tuple[str, ...]] = set(aliases)
+    if _legacy_commands:
+        command_aliases.update(legacy)
     return on_command(
         name,
-        aliases=set(aliases) | (legacy if _legacy_commands else set()),
+        aliases=command_aliases,
         rule=supported_message,
         priority=10,
         block=True,
