@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -382,6 +383,30 @@ def test_bet_value_and_wipe_price_are_simple() -> None:
     assert _bet_value(short_position, 1100, 10) == 0
     assert _wipe_price(long_position, 10) == pytest.approx(900)
     assert _wipe_price(short_position, 10) == pytest.approx(1100)
+    cold = replace(long_position, entry_price=-10)
+    assert _bet_value(cold, -9, 10) == pytest.approx(2000)
+    assert _wipe_price(cold, 10) == pytest.approx(-11)
+    freezing = replace(short_position, entry_price=0)
+    assert _bet_value(freezing, -1, 1) == pytest.approx(2000)
+
+
+async def test_concurrent_entries_debit_once_and_record_one_trade(tmp_path: Path) -> None:
+    engine, store, _ = await make_engine(tmp_path, {"value": at(27, 10, 0)})
+    hebei = resolve_province("河北")
+    assert hebei is not None
+    try:
+        results = await asyncio.gather(
+            engine.open_position("same", None, hebei, Side.LONG, amount_text="20%"),
+            engine.open_position("same", None, hebei, Side.LONG, amount_text="20%"),
+            return_exceptions=True,
+        )
+        assert sum(isinstance(item, GameError) for item in results) == 1
+        state = await engine.ensure_game("same", None, hebei)
+        assert state.account.cash == 8000
+        assert len(state.positions) == 1
+        assert [item.action for item in await engine.recent_trades("same", None, 10)] == ["open"]
+    finally:
+        await store.close()
 
 
 async def test_quote_head_pressure_table(tmp_path: Path) -> None:

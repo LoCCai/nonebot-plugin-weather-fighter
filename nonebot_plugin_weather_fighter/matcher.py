@@ -3,20 +3,22 @@ from __future__ import annotations
 import asyncio
 import re
 
-from nonebot import logger, on_command
-from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
+from nonebot import get_plugin_config, logger, on_command
+from nonebot.adapters import Bot, Event, Message
 from nonebot.adapters.onebot.v11.exception import ApiNotAvailable, NetworkError
 from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 
 from . import consts
-from .game.amount import AmountError, parse_amount
+from .config import Config
+from .game.amount import AmountError
 from .game.engine import GameEngine, GameError, GameState, QuoteStats, get_engine
 from .models import Order, OrderKind, OrderStatus, Side
 from .services.openmeteo import get_client
 from .services.provinces import Province, province_names, resolve_province
 from .services.regions import resolve_province_or_city
 from .services.weather import build_weather_report, format_weather_report
+from .transport import chart_message, event_account, send_host_menu, supported_message
 
 CHART_SEND_ATTEMPTS = 2
 CHART_SEND_RETRY_DELAY = 0.8
@@ -28,19 +30,33 @@ _RETRYABLE_SEND_ERRORS: tuple[type[BaseException], ...] = (
     ConnectionError,
 )
 
-help_cmd = on_command(consts.CMD_HELP, aliases={"help", "?"}, priority=10, block=True)
-weather_cmd = on_command(
-    consts.CMD_WEATHER,
-    aliases={"行情", "大盘", "K线", "k线", "查天气", "气温", "天气查询"},
-    priority=10,
-    block=True,
+_legacy_commands = get_plugin_config(Config).weather_fighter_legacy_commands
+
+
+def _command(name: str, legacy: set[str], *aliases: str) -> type[Matcher]:
+    return on_command(
+        name,
+        aliases=set(aliases) | (legacy if _legacy_commands else set()),
+        rule=supported_message,
+        priority=10,
+        block=True,
+    )
+
+
+help_cmd = _command("天气战士", {consts.CMD_HELP, "help", "?"}, "天气战士帮助")
+weather_cmd = _command(
+    "天气战士行情",
+    {consts.CMD_WEATHER, "行情", "大盘", "K线", "k线", "查天气", "气温", "天气查询"},
+    "天气战士天气",
+    "天气战士大盘",
+    "天气战士K线",
 )
-long_cmd = on_command(consts.CMD_LONG, priority=10, block=True)
-short_cmd = on_command(consts.CMD_SHORT, priority=10, block=True)
-close_cmd = on_command(consts.CMD_CLOSE, priority=10, block=True)
-order_cmd = on_command(consts.CMD_ORDER, aliases={"挂单", "挂"}, priority=10, block=True)
-cancel_cmd = on_command(consts.CMD_CANCEL, aliases={"取消挂单"}, priority=10, block=True)
-leverage_cmd = on_command(consts.CMD_LEVERAGE, aliases={"杠杆", "倍率"}, priority=10, block=True)
+long_cmd = _command("天气战士买入", {consts.CMD_LONG})
+short_cmd = _command("天气战士卖出", {consts.CMD_SHORT})
+close_cmd = _command("天气战士平仓", {consts.CMD_CLOSE})
+order_cmd = _command("天气战士到价", {consts.CMD_ORDER, "挂单", "挂"}, "天气战士挂单")
+cancel_cmd = _command("天气战士撤单", {consts.CMD_CANCEL, "取消挂单"})
+leverage_cmd = _command("天气战士倍数", {consts.CMD_LEVERAGE, "杠杆", "倍率"}, "天气战士杠杆")
 
 LONG_WORDS = {"买入"}
 SHORT_WORDS = {"卖出"}
@@ -172,14 +188,9 @@ def _quote_text(state: GameState, stats: QuoteStats) -> str:
     return "\n".join(lines)
 
 
-def _event_ids(event: MessageEvent) -> tuple[str, str | None]:
-    group_id = getattr(event, "group_id", None)
-    return str(event.get_user_id()), str(group_id) if group_id is not None else None
-
-
 @help_cmd.handle()
-async def _(args: Message = CommandArg()) -> None:
-    text = str(args).strip()
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    text = args.extract_plain_text().strip()
     if text:
         province = resolve_province(text)
         if province is not None:
@@ -189,13 +200,15 @@ async def _(args: Message = CommandArg()) -> None:
                 f"国家站：{province.cma_station or '—'}　"
                 f"坐标：{province.coords[0]:.4f}, {province.coords[1]:.4f}"
             )
+    if not text and await send_host_menu(bot, event):
+        await help_cmd.finish()
     await help_cmd.finish(consts.HELP_TEXT + f"\n可用省份：{_province_list()}")
 
 
 @weather_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    user_id, group_id = _event_ids(event)
-    province, _ = _split_province(str(args).strip())
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    user_id, group_id = event_account(bot, event)
+    province, _ = _split_province(args.extract_plain_text().strip())
     engine = get_engine()
     if province is None:
         province = await engine.last_province(user_id, group_id)
@@ -216,7 +229,7 @@ async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
     except Exception as exc:  # noqa: BLE001 - 渲染失败时退回纯文字
         logger.opt(exception=exc).warning("主图渲染失败，改为纯文字")
 
-    if png and await _send_chart(weather_cmd, png):
+    if png and await _send_chart(weather_cmd, png, event):
         await weather_cmd.finish()
 
     weather_text = ""
@@ -232,16 +245,16 @@ async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
     await weather_cmd.finish(text)
 
 
-async def _send_chart(matcher: Matcher | type[Matcher], png: bytes) -> bool:
+async def _send_chart(
+    matcher: Matcher | type[Matcher], png: bytes, event: Event | None = None
+) -> bool:
     """发送主图：连接类错误重试一次，任何失败都返回 False 交给文字兜底。"""
     if not png:
         logger.warning("主图为空，跳过发送，改为纯文字")
         return False
     for attempt in range(1, CHART_SEND_ATTEMPTS + 1):
         try:
-            # 必须包成 Message：部分第三方插件（如 nonebot-plugin-emotionimg）
-            # 会魔改 Bot.send 并直接 for seg in message，裸 MessageSegment 不可迭代会 TypeError。
-            await matcher.send(Message(MessageSegment.image(png)))
+            await matcher.send(chart_message(png, event))
             return True
         except Exception as exc:  # noqa: BLE001 - 发送失败不能影响文字回复
             retry = attempt < CHART_SEND_ATTEMPTS and isinstance(exc, _RETRYABLE_SEND_ERRORS)
@@ -273,10 +286,10 @@ async def _render_chart(engine: GameEngine, state: GameState) -> bytes:
 
 
 @leverage_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    user_id, group_id = _event_ids(event)
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    user_id, group_id = event_account(bot, event)
     engine = get_engine()
-    raw = str(args).strip().lower().removesuffix("倍").removesuffix("x").strip()
+    raw = args.extract_plain_text().strip().lower().removesuffix("倍").removesuffix("x").strip()
     if not raw:
         try:
             state = await engine.ensure_game(user_id, group_id, None)
@@ -323,9 +336,11 @@ async def _close_and_reply(
     )
 
 
-async def _trade(event: MessageEvent, side: Side, matcher: type[Matcher], args: Message) -> None:
-    user_id, group_id = _event_ids(event)
-    province, rest = _split_province(str(args).strip())
+async def _trade(
+    bot: Bot, event: Event, side: Side, matcher: type[Matcher], args: Message
+) -> None:
+    user_id, group_id = event_account(bot, event)
+    province, rest = _split_province(args.extract_plain_text().strip())
     try:
         leverage, rest = _split_leverage(rest)
     except AmountError as exc:
@@ -338,21 +353,12 @@ async def _trade(event: MessageEvent, side: Side, matcher: type[Matcher], args: 
         await _close_and_reply(engine, user_id, group_id, province, matcher)
         return
     try:
-        state = await engine.ensure_game(user_id, group_id, province)
+        outcome = await engine.open_position(
+            user_id, group_id, province, side, amount_text=amount_text, leverage=leverage
+        )
     except GameError as exc:
         await matcher.finish(f"{exc}\n可用省份：{_province_list()}")
-    if leverage is not None:
-        try:
-            state = await engine.set_leverage(user_id, group_id, leverage)
-        except GameError as exc:
-            await matcher.finish(str(exc))
-    try:
-        amount = parse_amount(amount_text, state.account.cash)
     except AmountError as exc:
-        await matcher.finish(str(exc))
-    try:
-        outcome = await engine.open_position(user_id, group_id, province, side, stake=amount)
-    except GameError as exc:
         await matcher.finish(str(exc))
     market = outcome.state.wxi
     await matcher.finish(
@@ -363,26 +369,28 @@ async def _trade(event: MessageEvent, side: Side, matcher: type[Matcher], args: 
 
 
 @long_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    await _trade(event, Side.LONG, long_cmd, args)
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    await _trade(bot, event, Side.LONG, long_cmd, args)
 
 
 @short_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    await _trade(event, Side.SHORT, short_cmd, args)
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    await _trade(bot, event, Side.SHORT, short_cmd, args)
 
 
 @close_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    user_id, group_id = _event_ids(event)
-    province, _ = _split_province(str(args).strip())
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    user_id, group_id = event_account(bot, event)
+    province, rest = _split_province(args.extract_plain_text().strip())
+    if rest:
+        await close_cmd.finish("用法：天气战士平仓 河北；不带省份则平掉全部持仓。")
     await _close_and_reply(get_engine(), user_id, group_id, province, close_cmd)
 
 
 @order_cmd.handle()
-async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
-    user_id, group_id = _event_ids(event)
-    province, rest = _split_province(str(args).strip())
+async def _(bot: Bot, event: Event, args: Message = CommandArg()) -> None:
+    user_id, group_id = event_account(bot, event)
+    province, rest = _split_province(args.extract_plain_text().strip())
     usage = (
         f"用法：{consts.CMD_ORDER} 河北 16.5 买入 1000 / "
         f"{consts.CMD_ORDER} 河北 16.5 卖出 1000 / {consts.CMD_ORDER} 河北 18.0 平"
@@ -408,29 +416,21 @@ async def _(event: MessageEvent, args: Message = CommandArg()) -> None:
         await order_cmd.finish(usage)
     side = Side.LONG if action in LONG_WORDS else Side.SHORT
     try:
-        state = await engine.ensure_game(user_id, group_id, province)
-    except GameError as exc:
-        await order_cmd.finish(f"{exc}\n可用省份：{_province_list()}")
-    try:
-        amount = parse_amount(amount_text, state.account.cash)
-    except AmountError as exc:
-        await order_cmd.finish(str(exc))
-    try:
         outcome = await engine.place_order(
-            user_id, group_id, province, OrderKind.BET, side, price, stake=amount
+            user_id, group_id, province, OrderKind.BET, side, price, amount_text=amount_text
         )
-    except GameError as exc:
+    except (GameError, AmountError) as exc:
         await order_cmd.finish(str(exc))
     market = outcome.state.wxi
     await order_cmd.finish(
         f"已挂：到价 {price:.1f}℃ {_side_label(side)} {_money(outcome.order.stake)} · "
-        f"{market.province_short}/{market.city_name}。碰到这个价自动买入。"
+        f"{market.province_short}/{market.city_name}。碰到这个价自动{_side_label(side)}。"
     )
 
 
 @cancel_cmd.handle()
-async def _(event: MessageEvent) -> None:
-    user_id, group_id = _event_ids(event)
+async def _(bot: Bot, event: Event) -> None:
+    user_id, group_id = event_account(bot, event)
     try:
         count = await get_engine().cancel_orders(user_id, group_id)
     except GameError as exc:

@@ -1,16 +1,21 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import cast
 from unittest.mock import ANY
 
 import pytest
+from nonebot.adapters import Bot as BaseBot
 from nonebot.adapters.onebot.v11 import Adapter, Bot, Message, PrivateMessageEvent
+from nonebot.adapters.qq.event import C2CMessageCreateEvent, GroupAtMessageCreateEvent
+from nonebot.adapters.qq.models import FriendAuthor, GroupMemberAuthor
 from nonebug import App
 
 from nonebot_plugin_weather_fighter.game.engine import GameEngine
 from nonebot_plugin_weather_fighter.models import Side
 from nonebot_plugin_weather_fighter.services.provinces import resolve_province
 from nonebot_plugin_weather_fighter.services.store import Store
+from nonebot_plugin_weather_fighter.transport import chart_message, event_account, supported_message
 
 from .test_engine import FakeClient
 
@@ -50,6 +55,23 @@ async def test_help_command(app: App) -> None:
         ctx.receive_event(bot, event)
         ctx.should_call_send(event, ANY, bot=bot)
         ctx.should_finished(help_cmd)
+
+
+async def test_official_qq_event_scope_and_chart() -> None:
+    from types import SimpleNamespace
+
+    bot = cast(BaseBot, SimpleNamespace(self_id="app1"))
+    common = {"id": "m1", "content": "/天气战士行情 河北", "timestamp": "2026-10-27T10:00:00+08:00"}
+    group = GroupAtMessageCreateEvent(
+        **common, author=GroupMemberAuthor(id="a1", member_openid="u1"), group_openid="g1"
+    )
+    direct = C2CMessageCreateEvent(**common, author=FriendAuthor(id="a1", user_openid="u1"))
+    assert await supported_message(group)
+    assert await supported_message(direct)
+    assert event_account(bot, group) == ("qq:app1:u1", "qq:app1:g1")
+    assert event_account(bot, direct) == ("qq:app1:u1", None)
+    assert event_account(bot, private_event("/天气 河北")) == ("123456", None)
+    assert chart_message(b"png", group)[0].type == "file_image"
 
 
 @pytest.mark.asyncio

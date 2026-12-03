@@ -9,7 +9,9 @@ from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import date, datetime
-from typing import Any
+from functools import wraps
+from typing import Any, Concatenate, ParamSpec, TypeVar
+from weakref import WeakValueDictionary
 
 from nonebot import logger
 
@@ -42,6 +44,7 @@ from ..services.openmeteo import (
 from ..services.provinces import Province, resolve_province
 from ..services.regions import region_cities
 from ..services.store import Store
+from .amount import parse_amount
 from .wxi import (
     COMFORT_WEIGHTS,
     TRADE_DAYS,
@@ -67,6 +70,31 @@ REFRESH_SECONDS = 30 * 60
 
 class GameError(RuntimeError):
     pass
+
+
+_PlayerParams = ParamSpec("_PlayerParams")
+_PlayerResult = TypeVar("_PlayerResult")
+
+
+def _player_action(
+    method: Callable[
+        Concatenate[GameEngine, str, str | None, _PlayerParams], Awaitable[_PlayerResult]
+    ],
+) -> Callable[Concatenate[GameEngine, str, str | None, _PlayerParams], Awaitable[_PlayerResult]]:
+    @wraps(method)
+    async def run(
+        self: GameEngine,
+        /,
+        user_id: str,
+        group_id: str | None,
+        *args: _PlayerParams.args,
+        **kwargs: _PlayerParams.kwargs,
+    ) -> _PlayerResult:
+        lock = self._player_locks.setdefault((user_id, group_id), asyncio.Lock())
+        async with lock:
+            return await method(self, user_id, group_id, *args, **kwargs)
+
+    return run
 
 
 @dataclass(frozen=True)
@@ -195,9 +223,8 @@ def _moving_average(values: list[float], window: int) -> list[float | None]:
 
 
 def _bet_value(position: Position, price: float, leverage: float) -> float:
-    if position.entry_price <= 0:
-        return 0.0
-    move = (price - position.entry_price) / position.entry_price
+    basis = abs(position.entry_price) or 1.0
+    move = (price - position.entry_price) / basis
     if position.side is Side.SHORT:
         move = -move
     return max(0.0, position.stake * (1.0 + leverage * move))
@@ -206,9 +233,10 @@ def _bet_value(position: Position, price: float, leverage: float) -> float:
 def _wipe_price(position: Position, leverage: float) -> float:
     if leverage <= 0:
         return 0.0
+    distance = (abs(position.entry_price) or 1.0) / leverage
     if position.side is Side.LONG:
-        return position.entry_price * (1.0 - 1.0 / leverage)
-    return position.entry_price * (1.0 + 1.0 / leverage)
+        return position.entry_price - distance
+    return position.entry_price + distance
 
 
 def _hit(order: Order, bar: WxiBar) -> bool:
@@ -283,12 +311,20 @@ class GameEngine:
         self._clock = clock
         self._wxi_cache: OrderedDict[tuple[str, str, str], WxiSeries] = OrderedDict()
         self._board_locks: dict[str, asyncio.Lock] = {}
-        self._user_locks: dict[str, asyncio.Lock] = {}
+        self._player_locks: WeakValueDictionary[tuple[str, str | None], asyncio.Lock] = (
+            WeakValueDictionary()
+        )
 
     # ------------------------------------------------------------------
     # 开盘：所有群共用一个盘；玩家只是这个盘里的一个账户
     # ------------------------------------------------------------------
+    @_player_action
     async def ensure_game(
+        self, user_id: str, group_id: str | None, province: Province | None = None
+    ) -> GameState:
+        return await self._ensure_game(user_id, group_id, province)
+
+    async def _ensure_game(
         self,
         user_id: str,
         group_id: str | None,
@@ -342,16 +378,29 @@ class GameEngine:
             return None
         return resolve_province(session.province)
 
-    async def set_leverage(self, user_id: str, group_id: str | None, leverage: float) -> GameState:
-        if leverage < 1 or leverage > self.max_leverage:
+    async def recent_trades(self, user_id: str, group_id: str | None, limit: int) -> list[Trade]:
+        board = await self.store.get_running_season_for_owner(BOARD_OWNER)
+        if board is None:
+            return []
+        session = await self.store.get_latest_session_on_board(user_id, board.id, group_id)
+        return await self.store.list_trades(session.id, limit) if session else []
+
+    def _check_leverage(self, state: GameState, leverage: float) -> None:
+        if not math.isfinite(leverage) or not 1 <= leverage <= self.max_leverage:
             raise GameError(f"倍数需在 1~{self.max_leverage:g} 之间")
-        state = await self.ensure_game(user_id, group_id, None)
         if state.ended:
             raise GameError("本局已经结束")
         if state.positions:
             raise GameError("有持仓时不能改倍数，先平仓")
-        await self.store.set_session_leverage(state.session.id, leverage, int(self._clock()))
-        return await self.ensure_game(user_id, group_id, None)
+        if state.orders:
+            raise GameError("有到价单时不能改倍数，先撤单")
+
+    @_player_action
+    async def set_leverage(self, user_id: str, group_id: str | None, leverage: float) -> GameState:
+        state = await self._ensure_game(user_id, group_id, None)
+        self._check_leverage(state, leverage)
+        await self.store.set_session_leverage(state.session.id, leverage, state.session.updated_at)
+        return replace(state, session=replace(state.session, leverage=leverage))
 
     def _lock_for(self, key: str) -> asyncio.Lock:
         return self._board_locks.setdefault(key, asyncio.Lock())
@@ -396,8 +445,9 @@ class GameEngine:
                 start_time=start_time,
                 end_time=end_time,
             )
-            await self.store.add_season(board)
-            await self.store.save_market_series(board.id, province.name, local)
+            async with self.store.transaction() as tx:
+                await tx.add_season(board)
+                await tx.save_market_series(board.id, province.name, local)
             return board
 
     async def _ensure_player(
@@ -433,15 +483,16 @@ class GameEngine:
             updated_at=now,
             province=province.name,
         )
-        await self.store.add_session(session)
-        await self.store.save_account(
-            Account(
-                session_id=session.id,
-                cash=session.principal,
-                equity=session.principal,
-                stake=0.0,
+        async with self.store.transaction() as tx:
+            await tx.add_session(session)
+            await tx.save_account(
+                Account(
+                    session_id=session.id,
+                    cash=session.principal,
+                    equity=session.principal,
+                    stake=0.0,
+                )
             )
-        )
         return session
 
     # ------------------------------------------------------------------
@@ -488,10 +539,11 @@ class GameEngine:
         grants = min(days, needed)
         amount = grants * grant
         account = replace(account, cash=account.cash + amount, equity=account.equity + amount)
-        await self.store.save_account(account)
         active = account.equity < target
         session = replace(session, safety_active=active, safety_date=today)
-        await self.store.set_session_safety(session.id, active=active, grant_date=today)
+        async with self.store.transaction() as tx:
+            await tx.save_account(account)
+            await tx.set_session_safety(session.id, active=active, grant_date=today)
         return session, amount
 
     async def _market_bar(
@@ -592,6 +644,9 @@ class GameEngine:
             position.province: position for position in await self.store.get_positions(session.id)
         }
         orders = list(await self.store.list_open_orders(session.id))
+        trades: list[Trade] = []
+        changed_positions: set[str] = set()
+        filled_orders: list[str] = []
 
         start_rel = max(0, board.current_bar + 1 - elapsed)
         end_rel = board.current_bar
@@ -635,7 +690,7 @@ class GameEngine:
                     )
                     positions[order.province] = position
                     opened_this_bar.add(order.province)
-                    await self.store.add_trade(
+                    trades.append(
                         Trade(
                             id=uuid.uuid4().hex,
                             session_id=session.id,
@@ -646,15 +701,14 @@ class GameEngine:
                             pnl=0.0,
                             created_at=now,
                             province=order.province,
+                            action="order_open",
                         )
                     )
-                    await self.store.save_position(position)
-                    await self.store.save_account(account)
                 else:
                     existing = positions.get(order.province)
                     if existing is None:
                         continue
-                    account, _ = await self._close_value(
+                    account, trade = await self._close_value(
                         session,
                         existing,
                         order.price,
@@ -663,8 +717,11 @@ class GameEngine:
                         board,
                         relative,
                         now,
+                        action="order_close",
                     )
-                await self.store.set_order_status(order.id, OrderStatus.FILLED)
+                    trades.append(trade)
+                changed_positions.add(order.province)
+                filled_orders.append(order.id)
                 orders[index] = replace(order, status=OrderStatus.FILLED)
 
             for province, position in list(positions.items()):
@@ -677,7 +734,7 @@ class GameEngine:
                 hit = bar.low <= wipe if position.side is Side.LONG else bar.high >= wipe
                 if not hit:
                     continue
-                await self.store.add_trade(
+                trades.append(
                     Trade(
                         id=uuid.uuid4().hex,
                         session_id=session.id,
@@ -688,16 +745,16 @@ class GameEngine:
                         pnl=-position.stake,
                         created_at=now,
                         province=position.province,
+                        action="liquidated",
                     )
                 )
-                await self.store.delete_position(session.id, position.province)
+                changed_positions.add(province)
                 positions.pop(province, None)
                 account = replace(
                     account,
                     stake=sum(item.stake for item in positions.values()),
                     equity=account.cash,
                 )
-                await self.store.save_account(account)
 
             account = replace(
                 account,
@@ -706,9 +763,19 @@ class GameEngine:
                 ),
                 stake=sum(item.stake for item in positions.values()),
             )
-            await self.store.save_account(account)
 
-        await self.store.update_session(session.id, current_bar=board.current_bar, updated_at=now)
+        async with self.store.transaction() as tx:
+            for trade in trades:
+                await tx.add_trade(trade)
+            for province in changed_positions:
+                if province in positions:
+                    await tx.save_position(positions[province])
+                else:
+                    await tx.delete_position(session.id, province)
+            for order_id in filled_orders:
+                await tx.set_order_status(order_id, OrderStatus.FILLED)
+            await tx.save_account(account)
+            await tx.update_session(session.id, current_bar=board.current_bar, updated_at=now)
         return replace(session, current_bar=board.current_bar, updated_at=now)
 
     # ------------------------------------------------------------------
@@ -860,6 +927,7 @@ class GameEngine:
     # ------------------------------------------------------------------
     # 玩家操作
     # ------------------------------------------------------------------
+    @_player_action
     async def open_position(
         self,
         user_id: str,
@@ -869,8 +937,10 @@ class GameEngine:
         percent: float | None = None,
         *,
         stake: float | None = None,
+        amount_text: str | None = None,
+        leverage: float | None = None,
     ) -> TradeOutcome:
-        state = await self.ensure_game(user_id, group_id, province)
+        state = await self._ensure_game(user_id, group_id, province)
         if state.ended:
             raise GameError("本局已经结束")
         selected = state.wxi.province_name
@@ -878,12 +948,20 @@ class GameEngine:
             short = state.wxi.province_short
             raise GameError(f"{short}已经有持仓，先「平仓 {short}」再买")
         cash = state.account.cash
+        if leverage is not None:
+            self._check_leverage(state, leverage)
         if cash < MIN_STAKE:
             raise GameError(f"余额不足 {MIN_STAKE:.0f}，不能买入")
-        if stake is None:
+        if amount_text is not None:
+            stake = parse_amount(amount_text, cash)
+        elif stake is None:
+            if percent is not None and not math.isfinite(percent):
+                raise GameError("投入比例必须是有限数字")
             ratio = 30.0 if percent is None else max(1.0, min(100.0, float(percent)))
             stake = cash * ratio / 100.0
         stake = float(stake)
+        if not math.isfinite(stake):
+            raise GameError("金额必须是有限数字")
         if stake < MIN_STAKE:
             raise GameError(f"最少投入 {MIN_STAKE:.0f}")
         if stake > cash + 1e-6:
@@ -913,15 +991,24 @@ class GameEngine:
             pnl=0.0,
             created_at=int(self._clock()),
             province=selected,
+            action="open",
         )
-        await self.store.save_account(account)
-        await self.store.save_position(position)
-        await self.store.add_trade(trade)
+        session = state.session
+        async with self.store.transaction() as tx:
+            if leverage is not None:
+                await tx.set_session_leverage(session.id, leverage, session.updated_at)
+                session = replace(session, leverage=leverage)
+            await tx.save_account(account)
+            await tx.save_position(position)
+            await tx.add_trade(trade)
         return TradeOutcome(
-            state=replace(state, account=account, positions=state.positions + (position,)),
+            state=replace(
+                state, session=session, account=account, positions=state.positions + (position,)
+            ),
             trade=trade,
         )
 
+    @_player_action
     async def close_position(
         self,
         user_id: str,
@@ -954,14 +1041,21 @@ class GameEngine:
                 state.season,
                 state.season.current_bar,
                 int(self._clock()),
+                action="close",
             )
             trades.append(trade)
+        async with self.store.transaction() as tx:
+            for trade in trades:
+                await tx.add_trade(trade)
+                await tx.delete_position(state.session.id, trade.province)
+            await tx.save_account(account)
         return CloseOutcome(
             state=replace(state, account=account, positions=tuple(positions.values())),
             trades=tuple(trades),
             total_pnl=sum(trade.pnl for trade in trades),
         )
 
+    @_player_action
     async def place_order(
         self,
         user_id: str,
@@ -973,9 +1067,13 @@ class GameEngine:
         percent: float = 30.0,
         *,
         stake: float | None = None,
+        amount_text: str | None = None,
     ) -> OrderOutcome:
+        price = float(price)
+        if not math.isfinite(price):
+            raise GameError("到价温度必须是有限数字")
         if kind is OrderKind.BET:
-            state = await self.ensure_game(user_id, group_id, province)
+            state = await self._ensure_game(user_id, group_id, province)
         else:
             existing = await self._existing_state(user_id, group_id, province)
             if existing is None:
@@ -983,9 +1081,6 @@ class GameEngine:
             state = existing
         if state.ended:
             raise GameError("本局已经结束")
-        price = float(price)
-        if price <= 0:
-            raise GameError("到价价格必须大于 0")
         now = int(self._clock())
         if kind is OrderKind.BET:
             if side is None:
@@ -998,10 +1093,16 @@ class GameEngine:
             if any(position.province == selected for position in state.positions):
                 raise GameError("这个省已经有持仓，先平仓再挂到价买入")
             cash = state.account.cash
-            if stake is None:
+            if amount_text is not None:
+                stake = parse_amount(amount_text, cash)
+            elif stake is None:
+                if not math.isfinite(percent):
+                    raise GameError("投入比例必须是有限数字")
                 ratio = max(1.0, min(100.0, float(percent)))
                 stake = cash * ratio / 100.0
             stake = float(stake)
+            if not math.isfinite(stake):
+                raise GameError("金额必须是有限数字")
             if stake < MIN_STAKE:
                 raise GameError(f"最少投入 {MIN_STAKE:.0f}")
             if stake > cash + 1e-6:
@@ -1050,6 +1151,7 @@ class GameEngine:
         await self.store.add_order(order)
         return OrderOutcome(state=replace(state, orders=state.orders + (order,)), order=order)
 
+    @_player_action
     async def cancel_orders(self, user_id: str, group_id: str | None) -> int:
         state = await self._existing_state(user_id, group_id)
         if state is None:
@@ -1069,6 +1171,8 @@ class GameEngine:
         board: Season,
         relative: int,
         now: int,
+        *,
+        action: str,
     ) -> tuple[Account, Trade]:
         value = _bet_value(position, price, session.leverage)
         trade = Trade(
@@ -1081,16 +1185,13 @@ class GameEngine:
             pnl=value - position.stake,
             created_at=now,
             province=position.province,
+            action=action,
         )
-        await self.store.add_trade(trade)
-        await self.store.delete_position(session.id, position.province)
         positions.pop(position.province, None)
         cash = account.cash + value
         stake = sum(item.stake for item in positions.values())
         equity = await self._equity_at(board, positions, cash, relative, session.leverage)
-        next_account = replace(account, cash=cash, equity=equity, stake=stake)
-        await self.store.save_account(next_account)
-        return next_account, trade
+        return replace(account, cash=cash, equity=equity, stake=stake), trade
 
     # ------------------------------------------------------------------
     # 行情/报价头/图表
@@ -1101,7 +1202,7 @@ class GameEngine:
         bar = _display_bar(bars[relative], bars[relative - 1].temp if relative > 0 else None)
         previous_temp = bars[relative - 1].temp if relative > 0 else bar.temp
         change = bar.temp - previous_temp
-        change_pct = change / previous_temp * 100 if previous_temp else 0.0
+        change_pct = change / abs(previous_temp) * 100 if previous_temp else 0.0
         closes = [item.temp for item in bars[: relative + 1]]
         ma5 = _moving_average(closes, 5)[-1]
         ma20 = _moving_average(closes, 20)[-1]

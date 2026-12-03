@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from nonebot_plugin_weather_fighter.models import (
     Account,
     Order,
@@ -187,8 +189,24 @@ async def test_initialize_is_idempotent(tmp_path: Path) -> None:
     await store.initialize()
     assert set(await store.table_names()) == TABLES
     row = await store.fetchone("PRAGMA user_version")
-    assert row is not None and int(row["user_version"]) == 6
+    assert row is not None and int(row["user_version"]) == 7
     await store.close()
+
+
+async def test_failed_transaction_rolls_back_writes(tmp_path: Path) -> None:
+    store = Store(tmp_path / "game.db")
+    await store.initialize()
+    try:
+        with pytest.raises(RuntimeError, match="abort"):
+            async with store.transaction() as tx:
+                await tx.execute(
+                    "INSERT INTO seasons (id, province, city, seed, start_bar, end_bar,"
+                    " status, created_at) VALUES ('rollback', '河北省', '石家庄', 0, 0, 1, 'running', 0)"
+                )
+                raise RuntimeError("abort")
+        assert await store.get_season("rollback") is None
+    finally:
+        await store.close()
 
 
 async def test_migrates_m0_sessions_table(tmp_path: Path) -> None:

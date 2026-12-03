@@ -11,6 +11,10 @@
 本项目基于[weather-fighter](https://github.com/lolikonnn/weather-fighter)二次开发   
 可以先给原项目一个star哦(●′ω`●)
 
+## 七七分支
+
+`qiqi` 在原生 NoneBot2 插件上接入 QQ 官机、PicMenu Next 和 QWeb。安装和使用说明见 [七七与 QWeb](docs/qiqi.md)。
+
 ## 💿 安装(以下选择其一安装即可)
 
 <summary>使用 nb-cli 安装 (十分甚至九分的推荐)</summary>
@@ -26,7 +30,7 @@
   
     pip install nonebot-plugin-weather-fighter
 
-如果安装完插件不载入的话,在nonebot文件夹中找到**pyproject.toml**,在**plugins**里面添加**nonebot-plugin-beatsaberscore**就完成了
+安装后在 NoneBot 项目的 `pyproject.toml` 中把 `nonebot_plugin_weather_fighter` 加入 `plugins`。
 
 </details>
 

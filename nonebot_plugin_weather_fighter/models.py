@@ -120,6 +120,7 @@ class Trade:
     pnl: float
     created_at: int
     province: str = ""
+    action: str = ""
 
 
 @dataclass(frozen=True, slots=True)

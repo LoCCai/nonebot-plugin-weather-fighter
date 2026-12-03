@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import aiosqlite
 
@@ -21,7 +24,7 @@ from ..models import (
 )
 from .openmeteo import MinutelySeries, RegionSeries
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS seasons (
@@ -104,7 +107,8 @@ CREATE TABLE IF NOT EXISTS trades (
   province TEXT NOT NULL DEFAULT '',
   qty INTEGER NOT NULL DEFAULT 0,
   fee REAL NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  action TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS market_series (
@@ -166,12 +170,19 @@ CREATE INDEX IF NOT EXISTS idx_leaderboard_season ON leaderboard(season_id);
 class Store:
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
+        self._uri = self.path == Path(":memory:")
+        self._dsn = (
+            f"file:weather-fighter-{uuid4().hex}?mode=memory&cache=shared"
+            if self._uri
+            else str(self.path)
+        )
         self._db: aiosqlite.Connection | None = None
+        self._autocommit = True
 
     async def connect(self) -> aiosqlite.Connection:
         if self._db is None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            db = await aiosqlite.connect(self.path)
+            db = await aiosqlite.connect(self._dsn, uri=self._uri)
             db.row_factory = aiosqlite.Row
             await db.execute("PRAGMA journal_mode=WAL")
             await db.execute("PRAGMA foreign_keys=ON")
@@ -210,6 +221,7 @@ class Store:
             ("trades", "stake", "REAL NOT NULL DEFAULT 0"),
             ("trades", "pnl", "REAL NOT NULL DEFAULT 0"),
             ("trades", "province", "TEXT NOT NULL DEFAULT ''"),
+            ("trades", "action", "TEXT NOT NULL DEFAULT ''"),
         ):
             existing = {
                 str(row[1]) for row in await self._fetchall_raw(f"PRAGMA table_info({table})")
@@ -260,8 +272,25 @@ class Store:
 
     async def execute(self, sql: str, params: tuple[Any, ...] = ()) -> None:
         db = await self.connect()
-        await db.execute(sql, params)
-        await db.commit()
+        async with db.execute(sql, params):
+            if self._autocommit:
+                await db.commit()
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncIterator[Store]:
+        """Use a dedicated connection so ordinary writes cannot commit this transaction."""
+        async with aiosqlite.connect(self._dsn, uri=self._uri, timeout=5) as db:
+            await db.execute("PRAGMA foreign_keys=ON")
+            await db.execute("BEGIN IMMEDIATE")
+            unit = Store(self.path)
+            unit._db = db
+            unit._autocommit = False
+            try:
+                yield unit
+                await db.commit()
+            except BaseException:
+                await db.rollback()
+                raise
 
     async def fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         db = await self.connect()
@@ -646,8 +675,8 @@ class Store:
             """
             INSERT INTO trades
               (id, session_id, bar_index, side, stake, price, pnl, province,
-               qty, fee, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?)
+               qty, fee, created_at, action)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
             """,
             (
                 trade.id,
@@ -659,6 +688,7 @@ class Store:
                 trade.pnl,
                 trade.province,
                 trade.created_at,
+                trade.action,
             ),
         )
 
@@ -667,7 +697,7 @@ class Store:
             """
             SELECT * FROM trades
             WHERE session_id = ?
-            ORDER BY created_at DESC LIMIT ?
+            ORDER BY created_at DESC, rowid DESC LIMIT ?
             """,
             (session_id, limit),
         )
@@ -682,6 +712,7 @@ class Store:
                 pnl=float(row["pnl"]),
                 created_at=int(row["created_at"]),
                 province=str(row["province"]),
+                action=str(row["action"]),
             )
             for row in rows
         ]

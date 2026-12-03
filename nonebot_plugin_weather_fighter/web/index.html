@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>天气战士 · 七七</title>
+  <link rel="stylesheet" href="./assets/style.css">
+  <script defer src="./assets/echarts.min.js"></script>
+  <script defer src="./assets/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="#market-panel">天气战士</a>
+      <nav aria-label="工作台">
+        <a href="#market-panel">行情</a>
+        <a href="#trade-panel">下单</a>
+        <a href="#portfolio">资产</a>
+      </nav>
+      <a class="back-link" href="/qweb/app">返回 QWeb</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="page-title">
+      <div>
+        <h1>气温模拟盘</h1>
+        <p>以省级代表城市的气温成交，使用虚拟余额。</p>
+      </div>
+      <div class="market-controls">
+        <label class="field" for="province">
+          <span>行情省份</span>
+          <select id="province" disabled></select>
+        </label>
+        <button type="button" id="refresh" disabled>刷新</button>
+      </div>
+    </div>
+    <p id="status" class="notice" role="status">正在载入行情…</p>
+
+    <div class="market-layout">
+      <section class="panel market-panel" id="market-panel" aria-labelledby="market-title">
+        <div class="panel-heading">
+          <div>
+            <h2 id="market-title">气温 K 线</h2>
+            <p id="quote-time"></p>
+          </div>
+          <div class="last-quote">
+            <strong id="last-price">—</strong>
+            <span id="price-change">—</span>
+          </div>
+        </div>
+        <div class="chart" id="chart" role="img" aria-label="15 分钟气温 K 线及天气活跃度"></div>
+        <div class="chart-meta">
+          <span>15 分钟</span><span>℃</span><span>虚线为预报</span>
+          <span class="chart-key"><i class="ma-fast"></i>MA5</span>
+          <span class="chart-key"><i class="ma-slow"></i>MA20</span>
+        </div>
+      </section>
+
+      <section class="panel" id="trade-panel" aria-labelledby="trade-title">
+        <div class="panel-heading">
+          <div><h2 id="trade-title">模拟下单</h2><p id="ticket-place">随行情省份切换</p></div>
+        </div>
+        <form id="trade-form">
+          <label class="field" for="action">委托方式
+            <select id="action">
+              <option value="open">即时开仓</option>
+              <option value="place">到价开仓</option>
+              <option value="close">即时平仓</option>
+              <option value="place_close">到价平仓</option>
+            </select>
+          </label>
+          <label class="field" for="side" id="side-field">方向
+            <select id="side"><option value="long">做多 · 气温上涨</option><option value="short">做空 · 气温下跌</option></select>
+          </label>
+          <label class="field" for="amount" id="amount-field">虚拟投入
+            <input id="amount" maxlength="40" placeholder="默认余额的 20%" autocomplete="off" aria-describedby="amount-hint">
+            <small id="amount-hint"></small>
+          </label>
+          <label class="field" for="price" id="price-field" hidden>触发温度（℃）
+            <input id="price" type="number" step="any" placeholder="例如 -2.5">
+          </label>
+          <button type="submit" class="primary" id="submit-trade" disabled>提交委托</button>
+        </form>
+        <form id="leverage-form" class="leverage-form">
+          <label class="field" for="leverage">倍数
+            <input id="leverage" type="number" min="1" step="any" required aria-describedby="leverage-hint">
+          </label>
+          <button type="submit" id="submit-leverage" disabled>设定</button>
+        </form>
+        <p id="leverage-hint" class="muted">空仓且无到价单时可调整。</p>
+        <p id="trade-result" class="notice" role="status" hidden></p>
+      </section>
+    </div>
+
+    <section class="panel" id="weather-panel" aria-labelledby="weather-title">
+      <div class="panel-heading weather-heading">
+        <div><h2 id="weather-title">天气对照</h2><p>实况、今日高低温和未来一小时</p></div>
+        <label class="field" for="compare">对照省份
+          <select id="compare" disabled><option value="">不对照</option></select>
+        </label>
+      </div>
+      <div class="weather-grid" id="weather-cards"></div>
+    </section>
+
+    <section class="panel portfolio" id="portfolio" aria-labelledby="portfolio-title">
+      <div class="panel-heading">
+        <div><h2 id="portfolio-title">个人模拟账户</h2><p>QWeb 与绑定 QQ 的 OneBot 私聊使用同一账户。</p></div>
+        <a class="button" href="./api/trades.csv" download>导出成交 CSV</a>
+      </div>
+      <dl class="totals">
+        <div><dt>可用余额</dt><dd id="cash">—</dd></div>
+        <div><dt>总资产</dt><dd id="equity">—</dd></div>
+        <div><dt>持仓浮盈</dt><dd id="position-pnl">—</dd></div>
+      </dl>
+      <p id="grant" class="muted" hidden></p>
+      <div class="table-heading">
+        <h3>持仓</h3><button type="button" id="close-all" disabled>全部平仓</button>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="持仓列表">
+        <table><thead><tr><th>省份</th><th>方向</th><th>投入</th><th>开仓温度</th><th>当前温度</th><th>浮盈</th><th>操作</th></tr></thead>
+          <tbody id="positions"><tr><td colspan="7">尚未载入</td></tr></tbody>
+        </table>
+      </div>
+      <div class="table-heading">
+        <h3>到价单</h3><button type="button" id="cancel" disabled>撤销全部</button>
+      </div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="到价单列表">
+        <table><thead><tr><th>省份</th><th>操作</th><th>触发温度</th><th>投入</th></tr></thead>
+          <tbody id="orders"><tr><td colspan="4">尚未载入</td></tr></tbody>
+        </table>
+      </div>
+      <div class="table-heading"><h3>最近成交</h3></div>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="最近成交列表">
+        <table><thead><tr><th>时间</th><th>省份</th><th>操作</th><th>方向</th><th>投入</th><th>成交温度</th><th>盈亏</th></tr></thead>
+          <tbody id="history"><tr><td colspan="7">尚未载入</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

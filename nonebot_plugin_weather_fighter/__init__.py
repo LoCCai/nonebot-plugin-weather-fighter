@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-from nonebot import get_driver, get_plugin_config, require
+from nonebot import get_driver, get_plugin_config, logger, require
 from nonebot.plugin import PluginMetadata
 
 require("nonebot_plugin_localstore")
@@ -16,6 +16,8 @@ require("nonebot_plugin_htmlrender")
 from . import consts  # noqa: E402
 from . import matcher as matcher  # noqa: E402
 from .config import Config  # noqa: E402
+from .qiqi_chat import register_tools  # noqa: E402
+from .qweb import mount_webui  # noqa: E402
 from .services.clock import configure_clock, get_clock  # noqa: E402
 from .services.http import close_http, configure_http  # noqa: E402
 from .services.openmeteo import OpenMeteoConfig, configure_client  # noqa: E402
@@ -28,7 +30,29 @@ __plugin_meta__ = PluginMetadata(
     type="application",
     config=Config,
     homepage="https://github.com/qwq12738qwq/nonebot-plugin-weather-fighter",
-    supported_adapters={"~onebot.v11"},
+    supported_adapters={"~onebot.v11", "~qq"},
+    extra={
+        "version": consts.PLUGIN_VERSION,
+        "pmn": {"inherit_func_template": True},
+        "menu_data": [
+            {
+                "func": command,
+                "trigger_method": "消息触发",
+                "trigger_condition": command,
+                "brief_des": description,
+                "detail_des": description,
+            }
+            for command, description in (
+                ("天气战士行情 河北", "查看省级气温 K 线、实况与模拟余额"),
+                ("天气战士买入 河北 1000", "按气温做多"),
+                ("天气战士卖出 河北 1000", "按气温做空"),
+                ("天气战士平仓 河北", "平掉指定省份的持仓"),
+                ("天气战士到价 河北 16.5 买入 1000", "提交到价单"),
+                ("天气战士撤单", "撤销自己的到价单"),
+                ("天气战士倍数 5", "设置模拟盘倍数"),
+            )
+        ],
+    },
 )
 
 
@@ -47,6 +71,12 @@ async def _startup() -> None:
     configure_clock(config.weather_fighter_http_timeout)
     global _clock_task
     _clock_task = asyncio.create_task(get_clock().refresh_loop())
+    if config.weather_fighter_qweb_enabled:
+        mount_webui(getattr(_driver, "server_app", None))
+    try:
+        register_tools()
+    except (ImportError, AttributeError, TypeError) as error:
+        logger.warning(f"天气战士查询工具注册失败：{type(error).__name__}")
 
 
 @_driver.on_shutdown

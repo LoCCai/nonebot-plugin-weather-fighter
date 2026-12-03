@@ -1,0 +1,39 @@
+# 天气战士 · 七七与 QWeb
+
+在机器人使用的 Python 环境中安装 `qiqi` 分支。
+
+```bash
+pip install "nonebot-plugin-weather-fighter[qiqi] @ git+https://github.com/LoCCai/nonebot-plugin-weather-fighter.git@qiqi"
+```
+
+将 `nonebot_plugin_weather_fighter` 加入宿主 `[tool.nonebot].plugins`。使用 QQ 官机时，由宿主注册 QQ 适配器，群聊和私聊均通过收到的消息事件回复。仅使用 OneBot v11 的环境可以省略安装命令里的 `[qiqi]`。
+
+七七同时运行其他天气或行情插件时，建议在宿主 `.env` 设置以下配置。
+
+```dotenv
+WEATHER_FIGHTER_LEGACY_COMMANDS=false
+WEATHER_FIGHTER_QWEB_ENABLED=true
+```
+
+| 群聊和私聊命令 | 功能 |
+| --- | --- |
+| `/天气战士` | PicMenu Next 菜单或文字帮助 |
+| `/天气战士行情 河北` | 气温 K 线、天气和本会话的模拟账户 |
+| `/天气战士买入 河北 1000` | 按当前温度做多 |
+| `/天气战士卖出 河北 1000` | 按当前温度做空。省略金额则平仓。 |
+| `/天气战士到价 河北 -2.5 买入 1000` | 到价开仓。将动作换成 `平` 可挂到价平仓单。 |
+| `/天气战士平仓 河北` | 平掉该省持仓。省略省份则平掉本会话的全部持仓。 |
+| `/天气战士撤单` | 撤销本会话内自己的到价单 |
+| `/天气战士倍数 5` | 空仓且没有到价单时设置倍数 |
+
+行情使用省级代表城市的气温。输入市名会定位到该市所属省份，例如输入深圳会定位到广东盘。QQ 图片发送或图表渲染失败时，机器人回复文字行情和天气。
+
+## QWeb 气温模拟盘
+
+FastAPI 宿主提供 `src.qi_web.dependencies` 时，插件挂载 `/qweb/weather-fighter/` 与 `/qweb/api/v1/plugins/weather-fighter/`。内嵌地址为 `/qweb/weather-fighter/embed`。已绑定 QQ 的 QWeb 会员可以查看 K 线与未来一小时天气、对照两个省份、模拟开平仓、挂撤单、改倍数，以及查看和导出个人成交。网页写入使用宿主会话的 CSRF 校验。
+
+网页和绑定 QQ 的 OneBot v11 私聊共用个人模拟账户。OneBot 群账户按群保存。QQ 官机按机器人 App 和 OpenID 保存账户，群聊再按群 OpenID 隔离。
+
+QWeb 聊天可发现 `nonebot_plugin_weather_fighter.qiqi_chat` 中的 `weather_fighter_forecast`。已加载的 MoEllmChats 也可注册该天气查询工具。
+
+SQLite 沿用 `nonebot_plugin_localstore` 下的 `game.db`。升级时会为成交记录增加操作类型，新流水显示开仓、平仓、到价成交或强平，原有流水显示为历史成交。

@@ -6,7 +6,7 @@ from datetime import datetime
 from .. import consts
 from .clock import get_clock
 from .market_time import TZ
-from .openmeteo import MinutelySeries
+from .openmeteo import MinutelySeries, get_client
 from .provinces import Province
 
 
@@ -24,6 +24,11 @@ class WeatherReport:
     low: float | None
     next_bars: tuple[tuple[str, float, int], ...]
     source: str
+
+
+async def fetch_weather_report(province: Province) -> WeatherReport:
+    result = await get_client().fetch_minutely_15(province)
+    return build_weather_report(result.value, province)
 
 
 def _current_index(series: MinutelySeries, moment: datetime) -> int:
