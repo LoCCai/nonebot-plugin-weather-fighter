@@ -336,9 +336,7 @@ async def _close_and_reply(
     )
 
 
-async def _trade(
-    bot: Bot, event: Event, side: Side, matcher: type[Matcher], args: Message
-) -> None:
+async def _trade(bot: Bot, event: Event, side: Side, matcher: type[Matcher], args: Message) -> None:
     user_id, group_id = event_account(bot, event)
     province, rest = _split_province(args.extract_plain_text().strip())
     try:

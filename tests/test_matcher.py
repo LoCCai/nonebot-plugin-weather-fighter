@@ -62,8 +62,9 @@ async def test_official_qq_event_scope_and_chart() -> None:
 
     bot = cast(BaseBot, SimpleNamespace(self_id="app1"))
     common = {"id": "m1", "content": "/天气战士行情 河北", "timestamp": "2026-10-27T10:00:00+08:00"}
+    author = GroupMemberAuthor(id="a1", bot=False, member_openid="u1", member_role="member")
     group = GroupAtMessageCreateEvent(
-        **common, author=GroupMemberAuthor(id="a1", member_openid="u1"), group_openid="g1"
+        **common, author=author, group_id="sdk-id", group_openid="g1"
     )
     direct = C2CMessageCreateEvent(**common, author=FriendAuthor(id="a1", user_openid="u1"))
     assert await supported_message(group)

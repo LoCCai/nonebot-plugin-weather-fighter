@@ -116,7 +116,9 @@ async def _market_call(operation: Awaitable[T]) -> T:
         raise HTTPException(409, str(error), headers=PRIVATE) from None
     except Exception as error:
         logger.warning(f"天气战士网页请求失败：{type(error).__name__}")
-        raise HTTPException(503, "天气战士服务暂不可用，请刷新后确认状态。", headers=PRIVATE) from None
+        raise HTTPException(
+            503, "天气战士服务暂不可用，请刷新后确认状态。", headers=PRIVATE
+        ) from None
 
 
 async def _apply_trade(engine: GameEngine, qq: str, trade: TradeRequest) -> dict[str, Any]:
@@ -227,7 +229,9 @@ def mount_webui(app: FastAPI | None, host: Any = None) -> bool:
             }
 
         @router.get("/api/weather", dependencies=[Depends(member), Depends(market_slot)])
-        async def weather(province: str = Query(..., min_length=1, max_length=40)) -> dict[str, Any]:
+        async def weather(
+            province: str = Query(..., min_length=1, max_length=40),
+        ) -> dict[str, Any]:
             report = await _market_call(fetch_weather_report(_province(province)))
             return {"weather": asdict(report), "text": format_weather_report(report)}
 

@@ -10,12 +10,13 @@ from nonebot.adapters.onebot.v11 import MessageSegment as OneBotSegment
 
 _qq_events: tuple[type[Event], ...] = ()
 try:
-    from nonebot.adapters.qq.event import C2CMessageCreateEvent, GroupAtMessageCreateEvent
+    from nonebot.adapters.qq import event as qq_event
 except ModuleNotFoundError as error:
     if error.name != "nonebot.adapters.qq":
         raise
 else:
-    _qq_events = (C2CMessageCreateEvent, GroupAtMessageCreateEvent)
+    group_event = getattr(qq_event, "GroupMessageCreateEvent", qq_event.GroupAtMessageCreateEvent)
+    _qq_events = (qq_event.C2CMessageCreateEvent, group_event)
 
 
 async def supported_message(event: Event) -> bool:
@@ -48,7 +49,9 @@ async def send_host_menu(bot: Bot, event: Event) -> bool:
     except ImportError:
         return False
     try:
-        menu, _, _ = await picmenu.render_menu(bot, event, plugin_id="nonebot_plugin_weather_fighter")
+        menu, _, _ = await picmenu.render_menu(
+            bot, event, plugin_id="nonebot_plugin_weather_fighter"
+        )
         if menu is None:
             return False
         await menu.send(target=event, bot=bot)
