@@ -23,6 +23,8 @@ from .services.http import close_http, configure_http  # noqa: E402
 from .services.openmeteo import OpenMeteoConfig, configure_client  # noqa: E402
 from .services.store import close_store, init_store  # noqa: E402
 
+QIQI_CHAT_TOOLS = True
+
 __plugin_meta__ = PluginMetadata(
     name="天气战士",
     description="老实看天气,很枯燥吧",
@@ -33,23 +35,30 @@ __plugin_meta__ = PluginMetadata(
     supported_adapters={"~onebot.v11", "~qq"},
     extra={
         "version": consts.PLUGIN_VERSION,
-        "pmn": {"inherit_func_template": True},
+        "qweb": {"catalog_provider": True, "key": "weather-fighter", "slug": "weather-fighter",
+                 "audience": "群聊、私聊与网页玩家", "icon": "cloud-sun"},
+        "pmn": {"inherit_func_template": True, "sort_order": 180, "menu_group": {
+            "key": "games", "name": "互动与游戏", "sort_order": 70,
+            "description": "农场、修仙、面包店、抽取和群内互动玩法。",
+        }},
         "menu_data": [
             {
                 "func": command,
                 "trigger_method": "消息触发",
-                "trigger_condition": command,
+                "trigger_condition": "群聊、私聊均可使用；七七官机需关联 QQ",
+                "pmn_triggers": [{"type": "command", "value": command.split()[0]}],
+                "qweb": {"key": key, "slug": "weather-fighter-" + key},
                 "brief_des": description,
                 "detail_des": description,
             }
-            for command, description in (
-                ("天气战士行情 河北", "查看省级气温 K 线、实况与模拟余额"),
-                ("天气战士买入 河北 1000", "按气温做多"),
-                ("天气战士卖出 河北 1000", "按气温做空"),
-                ("天气战士平仓 河北", "平掉指定省份的持仓"),
-                ("天气战士到价 河北 16.5 买入 1000", "提交到价单"),
-                ("天气战士撤单", "撤销自己的到价单"),
-                ("天气战士倍数 5", "设置模拟盘倍数"),
+            for key, command, description in (
+                ("market", "天气战士行情 河北", "查看省级气温 K 线、实况与模拟余额"),
+                ("buy", "天气战士买入 河北 1000", "按气温做多"),
+                ("sell", "天气战士卖出 河北 1000", "按气温做空"),
+                ("close", "天气战士平仓 河北", "平掉指定省份的持仓"),
+                ("order", "天气战士到价 河北 16.5 买入 1000", "提交到价单"),
+                ("cancel", "天气战士撤单", "撤销自己的到价单"),
+                ("leverage", "天气战士倍数 5", "设置模拟盘倍数"),
             )
         ],
     },

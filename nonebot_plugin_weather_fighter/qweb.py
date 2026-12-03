@@ -327,7 +327,17 @@ def mount_webui(app: FastAPI | None, host: Any = None) -> bool:
 
         return router
 
+    try:
+        from src.qi_web.plugin_pages import include_plugin_router
+    except ModuleNotFoundError as error:
+        if error.name not in {"src", "src.qi_web", "src.qi_web.plugin_pages"}:
+            raise
+        include_plugin_router = None
     for prefix in PREFIXES:
-        app.include_router(router_for(prefix))
+        router = router_for(prefix)
+        if include_plugin_router is None:
+            app.include_router(router)
+        else:
+            include_plugin_router(app, router)
     app.state.weather_fighter_mounted = True
     return True
