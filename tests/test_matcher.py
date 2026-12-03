@@ -13,7 +13,7 @@ from nonebug import App
 
 from nonebot_plugin_weather_fighter.game.engine import GameEngine
 from nonebot_plugin_weather_fighter.models import Side
-from nonebot_plugin_weather_fighter.services.provinces import resolve_province
+from nonebot_plugin_weather_fighter.services.provinces import province_names, resolve_province
 from nonebot_plugin_weather_fighter.services.store import Store
 from nonebot_plugin_weather_fighter.transport import chart_message, event_account, supported_message
 
@@ -292,4 +292,131 @@ async def test_cancel_without_board(
         ctx.receive_event(bot, event)
         ctx.should_call_send(event, ANY, bot=bot)
         ctx.should_finished(matcher.cancel_cmd)
+    await engine.store.close()
+
+
+@pytest.mark.asyncio
+async def test_run_bound_command_rejects_non_numeric_account() -> None:
+    from nonebot_plugin_weather_fighter import matcher
+
+    with pytest.raises(ValueError):
+        await matcher.run_bound_command("行情", "河北", "u1", "g1")
+    with pytest.raises(ValueError):
+        await matcher.run_bound_command("行情", "河北", "qq:app1:u1", "qq:app1:g1")
+    with pytest.raises(ValueError):
+        await matcher.run_bound_command("行情", "河北", "123456", "group-openid")
+    with pytest.raises(ValueError):
+        await matcher.run_bound_command("行情", "河北", "", None)
+
+
+@pytest.mark.asyncio
+async def test_run_bound_command_shares_onebot_account(
+    app: App, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nonebot_plugin_weather_fighter import matcher
+
+    engine = await make_engine(tmp_path)
+    hebei = resolve_province("河北")
+    assert hebei is not None
+    await engine.open_board(hebei)
+    monkeypatch.setattr(matcher, "get_engine", lambda: engine)
+
+    async def fake_render(*args, **kwargs) -> bytes:
+        return b"PNG"
+
+    monkeypatch.setattr(matcher, "get_client", lambda: FakeClient())
+    monkeypatch.setattr(
+        "nonebot_plugin_weather_fighter.render.renderer.render_main_chart",
+        fake_render,
+    )
+
+    bought, image = await matcher.run_bound_command("买入", "河北 1000", "123456", None)
+    assert image is None
+    assert bought.startswith("已买入")
+
+    # 现有 OneBot 处理器和宿主入口共用同一业务与账户：同 QQ 私聊再买河北会看到已有持仓
+    async with app.test_matcher(matcher.long_cmd) as ctx:
+        adapter = ctx.create_adapter(base=Adapter)
+        bot = ctx.create_bot(base=Bot, adapter=adapter)
+        event = private_event("/买入 河北 1000")
+        ctx.receive_event(bot, event)
+        ctx.should_call_send(
+            event,
+            f"河北已经有持仓，先「平仓 河北」再买\n可用省份：{'、'.join(province_names())}",
+            bot=bot,
+        )
+        ctx.should_finished(matcher.long_cmd)
+
+    closed, _ = await matcher.run_bound_command("平仓", "河北", "123456", None)
+    assert closed.startswith("已平仓")
+    state = await engine.ensure_game("123456", None, None)
+    assert state.positions == ()
+
+    quote, png = await matcher.run_bound_command("行情", "河北", "123456", None)
+    assert png == b"PNG"
+    assert "河北" in quote
+    await engine.store.close()
+
+
+@pytest.mark.asyncio
+async def test_run_bound_command_covers_game_commands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nonebot_plugin_weather_fighter import matcher
+
+    engine = await make_engine(tmp_path)
+    hebei = resolve_province("河北")
+    assert hebei is not None
+    await engine.open_board(hebei)
+    monkeypatch.setattr(matcher, "get_engine", lambda: engine)
+
+    help_text, help_png = await matcher.run_bound_command("菜单帮助", "", "123456", "654321")
+    assert "天气战士" in help_text
+    assert help_png is None
+
+    leverage, _ = await matcher.run_bound_command("倍数", "5", "123456", "654321")
+    assert "已设置 5 倍" in leverage
+
+    ordered, _ = await matcher.run_bound_command("到价", "河北 16.5 买入 1000", "123456", "654321")
+    assert "已挂" in ordered
+
+    cancelled, _ = await matcher.run_bound_command("撤单", "", "123456", "654321")
+    assert cancelled.startswith("已撤")
+
+    short, _ = await matcher.run_bound_command("卖出", "河北 1000", "123456", "654321")
+    assert short.startswith("已卖出")
+
+    closed, _ = await matcher.run_bound_command("卖出", "河北", "123456", "654321")
+    assert closed.startswith("已平仓")
+
+    state = await engine.ensure_game("123456", "654321", None)
+    assert state.positions == ()
+    await engine.store.close()
+
+
+@pytest.mark.asyncio
+async def test_run_bound_command_keeps_text_when_chart_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from nonebot_plugin_weather_fighter import matcher
+
+    engine = await make_engine(tmp_path)
+    hebei = resolve_province("河北")
+    assert hebei is not None
+    await engine.open_board(hebei)
+    monkeypatch.setattr(matcher, "get_engine", lambda: engine)
+    monkeypatch.setattr(matcher, "get_client", lambda: FakeClient())
+
+    async def broken_render(*args, **kwargs) -> bytes:
+        raise RuntimeError("render failed")
+
+    monkeypatch.setattr(
+        "nonebot_plugin_weather_fighter.render.renderer.render_main_chart",
+        broken_render,
+    )
+
+    # 主图失败时宿主入口仍返回原文字，png 为空由宿主走文字发送。
+    text, png = await matcher.run_bound_command("天气战士行情", "河北", "123456", None)
+    assert png is None
+    assert "河北" in text
     await engine.store.close()

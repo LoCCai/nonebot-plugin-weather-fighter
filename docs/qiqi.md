@@ -28,6 +28,20 @@ WEATHER_FIGHTER_QWEB_ENABLED=true
 
 行情使用省级代表城市的气温。输入市名会定位到该市所属省份，例如输入深圳会定位到广东盘。QQ 图片发送或图表渲染失败时，机器人回复文字行情和天气。
 
+## 七七官机宿主入口
+
+宿主已经用同一个 App 核验 QQ 和群号时，可以直接调用原业务，不需要重造游戏逻辑：
+
+```python
+from nonebot_plugin_weather_fighter.matcher import run_bound_command
+
+text, png = await run_bound_command("行情", "河北", user_id="123456", group_id="789012")
+```
+
+`name` 与聊天指令同名，包括 `帮助` / `菜单帮助`、`行情` / `天气` / `大盘` / `K线`、`买入`、`卖出`、`平仓`、`到价` / `挂单`、`撤单`、`倍数` / `杠杆` / `倍率`，也可以带 `天气战士` 前缀。`argument` 保持原参数语法：卖出不带金额即平仓，支持 `杠杆 5`、`倍数 5`、到价单等。返回 `(原文字, 可选原图)`，只有行情会带 PNG；宿主发送图片失败时改用原文字。
+
+`user_id` 和 `group_id` 必须是已核验的纯数字 QQ / 群号；OpenID 一类非数字值会抛 `ValueError`，避免错误官机 OpenID 进入。账户键与 OneBot 一致，因此同一 QQ 私聊、群聊和网页共用原模拟盘账户。QQ 官机原始事件由七七交由此入口处理，不再重复投递普通 matcher。
+
 ## QWeb 气温模拟盘
 
 FastAPI 宿主提供 `src.qi_web.dependencies` 时，插件挂载 `/qweb/weather-fighter/` 与 `/qweb/api/v1/plugins/weather-fighter/`。内嵌地址为 `/qweb/weather-fighter/embed`。已绑定 QQ 的 QWeb 会员可以查看 K 线与未来一小时天气、对照两个省份、模拟开平仓、挂撤单、改倍数，以及查看和导出个人成交。网页写入使用宿主会话的 CSRF 校验。
